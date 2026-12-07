@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HTML Sections for MCP
  * Description: Adds two MCP abilities: append full width containers holding one Elementor HTML widget each to a DRAFT page, and read those widgets back with checksums. Refuses to touch published pages, the homepage, the posts page, or anything that is not a page.
- * Version:     1.3.0
+ * Version:     1.4.0
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Author:      Strouse Digital
@@ -506,8 +506,8 @@ function html_sections_mcp_replace_in_widget( $input ) {
 		return new WP_Error( 'html_sections_no_elementor', 'Elementor is not active.' );
 	}
 	$post_id = (int) $input['post_id'];
-	if ( ! get_post( $post_id ) || 'page' !== get_post_type( $post_id ) ) {
-		return new WP_Error( 'html_sections_not_page', 'Page not found.' );
+	if ( ! get_post( $post_id ) || ! in_array( get_post_type( $post_id ), array( 'page', 'elementor_library' ), true ) ) {
+		return new WP_Error( 'html_sections_not_page', 'Page or Elementor template not found.' );
 	}
 	if ( ! current_user_can( 'edit_post', $post_id ) ) {
 		return new WP_Error( 'html_sections_forbidden', 'You cannot edit this page.' );
@@ -563,5 +563,90 @@ function html_sections_mcp_replace_in_widget( $input ) {
 		'sha_after'   => $state['sha_after'],
 		'saved_exact' => ( $stored === $state['sha_after'] ),
 		'status'      => get_post_status( $post_id ),
+	);
+}
+
+/**
+ * Copy the full Elementor content of a draft page onto another page (published included).
+ * The target keeps its slug, title, template and SEO; its previous content is kept as a revision.
+ */
+add_action(
+	'wp_abilities_api_init',
+	static function () {
+		if ( ! function_exists( 'wp_register_ability' ) ) {
+			return;
+		}
+		wp_register_ability(
+			'html-sections/copy-content',
+			array(
+				'label'               => 'Copy Elementor content from a draft onto a page',
+				'description'         => 'Replaces the Elementor content of `target_id` with the content of the draft page `source_id`. Source must be a draft. Saves through Elementor (the previous content stays as a revision). Title, slug, template and SEO of the target are not changed.',
+				'category'            => 'html-sections',
+				'input_schema'        => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'source_id' => array( 'type' => 'integer', 'minimum' => 1 ),
+						'target_id' => array( 'type' => 'integer', 'minimum' => 1 ),
+					),
+					'required'             => array( 'source_id', 'target_id' ),
+					'additionalProperties' => false,
+				),
+				'output_schema'       => array( 'type' => 'object' ),
+				'permission_callback' => 'html_sections_mcp_can_write',
+				'execute_callback'    => 'html_sections_mcp_copy_content',
+				'meta'                => array(
+					'show_in_rest' => true,
+					'mcp'          => array( 'public' => true, 'type' => 'tool' ),
+					'annotations'  => array( 'readonly' => false, 'destructive' => false, 'idempotent' => true ),
+				),
+			)
+		);
+	}
+);
+
+function html_sections_mcp_copy_content( $input ) {
+	if ( ! class_exists( '\Elementor\Plugin' ) ) {
+		return new WP_Error( 'html_sections_no_elementor', 'Elementor is not active.' );
+	}
+	$src = (int) $input['source_id'];
+	$dst = (int) $input['target_id'];
+	if ( $src === $dst || 'page' !== get_post_type( $src ) || 'page' !== get_post_type( $dst ) ) {
+		return new WP_Error( 'html_sections_not_page', 'Source and target must be two different pages.' );
+	}
+	if ( 'draft' !== get_post_status( $src ) ) {
+		return new WP_Error( 'html_sections_not_draft', 'Source must be a draft.' );
+	}
+	if ( ! current_user_can( 'edit_post', $dst ) ) {
+		return new WP_Error( 'html_sections_forbidden', 'You cannot edit the target page.' );
+	}
+	$tree = html_sections_mcp_read_tree( $src );
+	if ( empty( $tree ) ) {
+		return new WP_Error( 'html_sections_empty', 'Source has no Elementor content.' );
+	}
+	$document = \Elementor\Plugin::$instance->documents->get( $dst, false );
+	if ( ! $document || false === $document->save( array( 'elements' => $tree ) ) ) {
+		return new WP_Error( 'html_sections_save_failed', 'Elementor refused to save the document.' );
+	}
+	$css = get_post_meta( $src, '_html_sections_page_css', true );
+	if ( '' !== (string) $css ) {
+		update_post_meta( $dst, '_html_sections_page_css', $css );
+	}
+	$a = array();
+	$b = array();
+	foreach ( $tree as $el ) {
+		if ( is_array( $el ) ) {
+			html_sections_mcp_collect_html( $el, $a );
+		}
+	}
+	foreach ( html_sections_mcp_read_tree( $dst ) as $el ) {
+		if ( is_array( $el ) ) {
+			html_sections_mcp_collect_html( $el, $b );
+		}
+	}
+	return array(
+		'target_id'   => $dst,
+		'widgets'     => count( $b ),
+		'saved_exact' => wp_list_pluck( $a, 'sha256' ) === wp_list_pluck( $b, 'sha256' ),
+		'status'      => get_post_status( $dst ),
 	);
 }
