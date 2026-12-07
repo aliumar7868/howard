@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HTML Sections for MCP
  * Description: Adds two MCP abilities: append full width containers holding one Elementor HTML widget each to a DRAFT page, and read those widgets back with checksums. Refuses to touch published pages, the homepage, the posts page, or anything that is not a page.
- * Version:     1.4.0
+ * Version:     1.3.1
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Author:      Strouse Digital
