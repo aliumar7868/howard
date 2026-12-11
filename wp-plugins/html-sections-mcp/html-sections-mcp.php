@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HTML Sections for MCP
  * Description: Adds two MCP abilities: append full width containers holding one Elementor HTML widget each to a DRAFT page, and read those widgets back with checksums. Refuses to touch published pages, the homepage, the posts page, or anything that is not a page.
- * Version:     1.3.1
+ * Version:     1.3.2
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Author:      Strouse Digital
@@ -649,4 +649,79 @@ function html_sections_mcp_copy_content( $input ) {
 		'saved_exact' => wp_list_pluck( $a, 'sha256' ) === wp_list_pluck( $b, 'sha256' ),
 		'status'      => get_post_status( $dst ),
 	);
+}
+
+/**
+ * 301 redirects for old URLs that now return 404. Only fires when WordPress finds no page.
+ */
+add_action(
+	'template_redirect',
+	static function () {
+		if ( ! is_404() ) {
+			return;
+		}
+		$map  = get_option( 'html_sections_redirects', array() );
+		$path = '/' . trim( (string) wp_parse_url( $_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH ), '/' ) . '/';
+		if ( is_array( $map ) && isset( $map[ $path ] ) ) {
+			wp_safe_redirect( home_url( $map[ $path ] ), 301, 'html-sections-mcp' );
+			exit;
+		}
+	}
+);
+
+add_action(
+	'wp_abilities_api_init',
+	static function () {
+		if ( ! function_exists( 'wp_register_ability' ) ) {
+			return;
+		}
+		wp_register_ability(
+			'html-sections/redirects',
+			array(
+				'label'               => 'Manage 301 redirects for old URLs',
+				'description'         => 'Adds 301 redirects (`set`: {"/old/path/": "/new/path/"}) and removes them (`remove`: ["/old/path/"]). Returns the full list. Redirects only fire when the old URL is a 404. Redirecting to the homepage is refused.',
+				'category'            => 'html-sections',
+				'input_schema'        => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'set'    => array( 'type' => 'object' ),
+						'remove' => array( 'type' => 'array', 'items' => array( 'type' => 'string' ) ),
+					),
+					'additionalProperties' => false,
+				),
+				'output_schema'       => array( 'type' => 'object' ),
+				'permission_callback' => 'html_sections_mcp_can_write',
+				'execute_callback'    => 'html_sections_mcp_redirects',
+				'meta'                => array(
+					'show_in_rest' => true,
+					'mcp'          => array( 'public' => true, 'type' => 'tool' ),
+					'annotations'  => array( 'readonly' => false, 'destructive' => false, 'idempotent' => true ),
+				),
+			)
+		);
+	}
+);
+
+function html_sections_mcp_redirects( $input ) {
+	$norm = static function ( $p ) {
+		$p = (string) wp_parse_url( (string) $p, PHP_URL_PATH );
+		return '/' . trim( $p, '/' ) . ( '' === trim( $p, '/' ) ? '' : '/' );
+	};
+	$map = get_option( 'html_sections_redirects', array() );
+	if ( ! is_array( $map ) ) {
+		$map = array();
+	}
+	foreach ( (array) ( $input['set'] ?? array() ) as $from => $to ) {
+		$from = $norm( $from );
+		$to   = $norm( $to );
+		if ( '/' === $from || '/' === $to || $from === $to ) {
+			return new WP_Error( 'html_sections_bad_redirect', 'Redirects from or to the homepage, or to the same URL, are not allowed: ' . $from );
+		}
+		$map[ $from ] = $to;
+	}
+	foreach ( (array) ( $input['remove'] ?? array() ) as $from ) {
+		unset( $map[ $norm( $from ) ] );
+	}
+	update_option( 'html_sections_redirects', $map, true );
+	return array( 'redirects' => $map );
 }
